@@ -1,0 +1,64 @@
+# 首次使用：复制本文件为 wrangler.worker.toml，再填入自己的 KV id
+#   cp wrangler.worker.example.toml wrangler.worker.toml
+#   npx wrangler kv namespace create STATE
+# 本地的 wrangler.worker.toml 已加入 .gitignore，不要提交到仓库。
+
+# Worker 配置：wrangler deploy -c wrangler.worker.toml
+name = "kgcheckin-web"
+main = "src/index.js"
+compatibility_date = "2025-10-01"
+workers_dev = true
+
+# Cron Trigger：每分钟触发，代码里再按待处理账号数门控。
+#   - 待处理 ≤ 16 个：只在 5 分钟边界推进，保持每账号 5 分钟一次；
+#   - 待处理 > 16 个：每 3 分钟推进，最多 16 个账号；
+#   - 听歌还没完成的账号每跳最多 8 个，其余名额给已完成听歌、只需广告领取的账号；
+#   - 周日换 token 会多一次上游请求，自动降到 8 个一批。
+# 一个账号一天要领 8 次（听歌 1 次 + 看广告最多 8 次）。
+# 免费版限额：每天 1000 次 KV 写、每次调用 50 个子请求 / 10ms CPU。
+# 同一跳里连续第二次广告领取会被酷狗返回 30000，所以 SIGNIN_CLAIMS 不要调回 2。
+[triggers]
+crons = ["* * * * *"]
+
+# 静态页面：assets-first 路由，命中不到文件才进 Worker（/api/* 由 Worker 处理）
+[assets]
+directory = "./public"
+binding = "ASSETS"
+
+# KV：存扫码会话、一次性凭证、限流/配额计数、访客配置、公告、管理员口令记录
+# 把 id 换成 `npx wrangler kv namespace create STATE` 返回的、属于你自己的 id。
+[[kv_namespaces]]
+binding = "STATE"
+id = "a1d2c76a36f3495aa1f26fdebbd5e461"
+
+# D1（可选但强烈推荐）：混合状态层，存账号 / 金币进度 / 运行日志 / 定时锁与心跳。
+#   npx wrangler d1 create kgcheckin-state   ← 用返回的 database_id 替换下面的值
+# 不配置这个绑定也能跑：代码会自动退回旧版「账号全存 KV」模式。
+# 首次绑定且 D1 为空时，会自动把 KV 里已有的 accounts / oplog / 心跳迁移过来。
+# [[d1_databases]] 已禁用：走全 KV 模式（单账号够用）
+# binding = "DB"
+# database_name = "kgcheckin-state"
+# database_id = ""
+
+[vars]
+# 每跳每个账号最多领几次（1 = 每次工作跳领 1 次）
+SIGNIN_CLAIMS = "1"
+# 每跳最多处理多少个账号（代码里封顶 16；听歌未完成的账号仍最多 8 个）
+SIGNIN_LIMIT = "16"
+# 可选：金币任务白名单 userid（英文逗号分隔，优先生效）。
+# 不配则读账号自身的 coinEnabled 开关，可在管理页账号面板里按账号开启并选择标准版/激进版。
+# COIN_USERIDS = ""
+# 可选：未单独设置 coinMode 的账号默认金币版本，standard / aggressive，默认 standard。
+# 每个账号的版本在管理页账号面板单独选择，不受这里影响。
+# COIN_MODE = "standard"
+# 可选：激进版请求间隔（毫秒），默认 1200；单跳最多 14 个上游请求（刚好一轮 1105 一次跑完），约 8 分钟自动推进一次（保护免费版 KV 写额度）。
+# COIN_DELAY_MS = "1200"
+
+# 密钥用 wrangler secret put 设置：
+#   ADMIN_TOKEN   首次部署时的初始管理员口令（登录后可在管理页修改）
+#   SYNC_TOKEN    内部接口令牌（/internal/import、/internal/sign）
+#   ACCT_KEY      可选：32 字节 base64，用来加密账号 token；不配则用 ADMIN_TOKEN 派生
+
+routes = [
+  { pattern = "kugou.6688001.xyz", custom_domain = true }
+]
